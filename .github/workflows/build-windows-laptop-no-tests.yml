@@ -36,3 +36,5 @@ jobs:
           path: release/*.exe
           if-no-files-found: error
           retention-days: 30
+
+# Requested 2026-12-31: refresh Windows installer artifact (no application-code changes).
