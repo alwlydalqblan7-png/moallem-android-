@@ -1,0 +1,36 @@
+name: Verify Moallem tests and sync endpoint
+
+on:
+  push:
+    branches:
+      - feature/fix-sync-account-backup-2026
+    paths:
+      - '.github/workflows/verify-moallem-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out branch
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Run tests
+        run: npm test
+      - name: Verify website bundle
+        run: npm run build
+      - name: Check sync service health without account data
+        run: |
+          curl --fail --silent --show-error --max-time 20 \
+            'https://moallem-sync.liondangerous65.workers.dev/health' \
+            | node -e "let t='';process.stdin.on('data',c=>t+=c).on('end',()=>{const r=JSON.parse(t);if(r.ok!==true||r.service!=='moallem-sync')process.exit(1);console.log('Sync service health endpoint OK')})"
