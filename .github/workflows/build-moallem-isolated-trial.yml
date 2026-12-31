@@ -1,0 +1,60 @@
+name: Build Moallem Isolated Trial APK
+
+on:
+  push:
+    branches:
+      - feature/fix-sync-account-backup-2026
+    paths:
+      - '.github/workflows/build-moallem-isolated-trial.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install dependencies
+        run: npm ci
+      - name: Run application tests
+        run: npm test
+      - name: Build app
+        env:
+          VITE_AI_API_URL: https://moallem-ai.liondangerous65.workers.dev/api/ai
+          VITE_SYNC_API_URL: https://moallem-sync.liondangerous65.workers.dev
+        run: npm run build
+      - name: Generate Android project
+        run: test -d android || npx cap add android
+      - name: Generate icons
+        run: npx @capacitor/assets generate --android --iconBackgroundColor '#1C3F66' --iconBackgroundColorDark '#1C3F66' --splashBackgroundColor '#1C3F66' --splashBackgroundColorDark '#1C3F66'
+      - name: Sync Capacitor
+        run: npx cap sync android
+      - name: Isolate APK from installed production app
+        env:
+          MOALLEM_DEBUG_APP_ID_SUFFIX: .isolatedtrial
+          MOALLEM_DEBUG_APP_LABEL: معلّم تجريبي
+          MOALLEM_VERSION_CODE: ${{ github.run_number }}
+          MOALLEM_VERSION_NAME: 2.6.3-trial.${{ github.run_number }}
+        run: node scripts/prepare-android.mjs
+      - name: Build trial APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Moallem-Isolated-Trial-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
