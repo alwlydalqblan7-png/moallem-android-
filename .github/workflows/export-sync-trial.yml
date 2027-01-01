@@ -34,29 +34,29 @@ jobs:
       - run: npx cap sync android
       - run: node scripts/prepare-android.mjs
         env:
-          MOALLEM_DEBUG_APP_ID_SUFFIX: .exporttrial27
-          MOALLEM_DEBUG_APP_LABEL: معلّم - تجربة التصدير
+          MOALLEM_DEBUG_APP_ID_SUFFIX: .reviewtrial27
+          MOALLEM_DEBUG_APP_LABEL: معلّم - تجربة التدقيق
           MOALLEM_VERSION_CODE: ${{ github.run_number }}
-          MOALLEM_VERSION_NAME: 2.7.0-trial.${{ github.run_number }}
+          MOALLEM_VERSION_NAME: 2.7.1-review.${{ github.run_number }}
       - name: Give the test app its own label and local storage
         run: |
           sed -i 's/android:allowBackup="true"/android:allowBackup="false"/' android/app/src/main/AndroidManifest.xml
-          sed -i -E 's/(name="(app_name|title_activity_main)">)[^<]+/\1معلّم - تجربة التصدير/' android/app/src/main/res/values/strings.xml
+          sed -i -E 's/(name="(app_name|title_activity_main)">)[^<]+/\1معلّم - تجربة التدقيق/' android/app/src/main/res/values/strings.xml
       - name: Assemble a separate debug APK and verify package identity
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk ../Moallem-Android-Trial.apk
+          cp app/build/outputs/apk/debug/app-debug.apk ../Moallem-Android-Review.apk
           tools="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
-          "$tools" dump badging ../Moallem-Android-Trial.apk > ../badging.txt
-          grep -F "package: name='com.taifdigital.moallem.safe202627.exporttrial27'" ../badging.txt
-          "$(dirname "$tools")/apksigner" verify ../Moallem-Android-Trial.apk
-          sha256sum ../Moallem-Android-Trial.apk
+          "$tools" dump badging ../Moallem-Android-Review.apk > ../badging.txt
+          grep -F "package: name='com.taifdigital.moallem.safe202627.reviewtrial27'" ../badging.txt
+          "$(dirname "$tools")/apksigner" verify ../Moallem-Android-Review.apk
+          sha256sum ../Moallem-Android-Review.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: Moallem-Android-Trial
-          path: Moallem-Android-Trial.apk
+          name: Moallem-Android-Review
+          path: Moallem-Android-Review.apk
           if-no-files-found: error
           retention-days: 14
   windows:
@@ -74,10 +74,10 @@ jobs:
       - run: npm test
       - run: node scripts/prepare-desktop-trial.mjs
       - run: npm run desktop:win
-      - run: Get-FileHash release/Moallem-Windows-Trial.exe -Algorithm SHA256 | Format-List
+      - run: Get-FileHash release/Moallem-Windows-Review.exe -Algorithm SHA256 | Format-List
       - uses: actions/upload-artifact@v4
         with:
-          name: Moallem-Windows-Trial
-          path: release/Moallem-Windows-Trial.exe
+          name: Moallem-Windows-Review
+          path: release/Moallem-Windows-Review.exe
           if-no-files-found: error
           retention-days: 14

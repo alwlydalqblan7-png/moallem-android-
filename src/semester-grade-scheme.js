@@ -52,7 +52,9 @@ export function migrateStatisticsGradebooks(gradebooks = {}) {
     const hasUncopiedLegacyMarks = Object.values(savedMarks).some((row) =>
       targetForStatistics.some((target) => {
         const current = row?.[target.id];
-        return (current === "" || current == null) &&
+        // In a migrated book an explicit blank may represent a later erasure
+        // or absence. Only migrate keys that were never written.
+        return current == null &&
           sourceIds[target.id].some((id) => id !== target.id && row?.[id] !== "" && row?.[id] != null);
       }));
     if (alreadyCorrect && !hasUncopiedLegacyMarks) continue;
@@ -66,6 +68,7 @@ export function migrateStatisticsGradebooks(gradebooks = {}) {
       for (const target of targetForStatistics) {
         const source = mappedSources[target.id];
         const current = row?.[target.id];
+        if ((alreadyCorrect && current === "") || (current === "" && book.absences?.[studentId]?.[target.id])) continue;
         const fallbackId = current === "" || current == null
           ? sourceIds[target.id].find((id) => id !== target.id && row?.[id] !== "" && row?.[id] != null)
           : null;

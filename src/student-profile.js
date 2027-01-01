@@ -1,3 +1,4 @@
+import { cellMark, rowStatus } from "./grade-review.js";
 import { calculateSubjectResult } from "./science-summary.js";
 import { getHomeworkStatus } from "./homework.js";
 
@@ -17,13 +18,15 @@ export function collectStudentProfile({
     .map(([key, book]) => {
       const subject = key.slice(classPrefix.length);
       const result = calculateSubjectResult(book, student.id, officialGradeMaximum(student.grade, subject));
-      const studentMarks = book.marks?.[student.id] || book.marks?.[String(student.id)] || {};
-      const assessments = book.columns
-        .filter(column => studentMarks[column.id] !== "" && studentMarks[column.id] != null)
-        .map(column => ({ name: column.name || column.type || "درجة", value: studentMarks[column.id], maximum: column.max }));
+      const status = rowStatus(book, student.id).label;
+      const assessments = book.columns.flatMap(column => {
+        const {kind, value} = cellMark(book, student.id, column);
+        return kind === "missing" || kind === "invalid" ? [] :
+          [{ name: column.name || column.type || "درجة", value, maximum: column.max }];
+      });
       return {
-        subject,
-        value: result.value ?? result.earned ?? 0,
+        subject, status,
+        value: status ? "—" : result.value ?? result.earned ?? 0,
         maximum: result.maximum ?? 0,
         pendingExam: Boolean(result.pendingExam),
         assessments,
@@ -71,7 +74,7 @@ export function buildStudentProfileHtml(profile, school = {}) {
     ? `<img class="profile-photo" src="${escapeHtml(student.photo)}" alt="صورة الطالب">`
     : "";
   const gradeRows = grades.length
-    ? grades.map((item) => `<tr><td>${escapeHtml(item.subject)}${item.assessments?.length ? `<br><small>${item.assessments.map(mark => `${escapeHtml(mark.name)}: ${escapeHtml(mark.value)}/${escapeHtml(mark.maximum || "—")}`).join(" · ")}</small>` : ""}</td><td>${escapeHtml(item.value)}</td><td>${escapeHtml(item.maximum || "—")}</td><td>${item.pendingExam ? "بانتظار الامتحان" : "—"}</td></tr>`).join("")
+    ? grades.map((item) => `<tr><td>${escapeHtml(item.subject)}${item.assessments?.length ? `<br><small>${item.assessments.map(mark => `${escapeHtml(mark.name)}: ${escapeHtml(mark.value)}/${escapeHtml(mark.maximum || "—")}`).join(" · ")}</small>` : ""}</td><td>${escapeHtml(item.value)}</td><td>${escapeHtml(item.maximum || "—")}</td><td>${escapeHtml(item.status || (item.pendingExam ? "بانتظار الامتحان" : "—"))}</td></tr>`).join("")
     : '<tr><td colspan="4">لا توجد علامات محفوظة</td></tr>';
   const attendanceRows = attendance.length
     ? attendance.map((item) => `<tr><td>${escapeHtml(item.date)}</td><td>${item.status === "present" ? "حاضر" : item.status === "absent" ? "غائب" : "متأخر"}</td><td>${escapeHtml(item.note || "—")}</td></tr>`).join("")
@@ -107,7 +110,7 @@ export function buildStudentProfileShareText(profile, school = {}) {
     "",
     "العلامات والمحصلات:",
     ...(grades.length ? grades.flatMap(item => [
-      `• ${item.subject}: ${item.value}/${item.maximum || "—"} (المحصلة)${item.pendingExam ? " (بانتظار الامتحان)" : ""}`,
+      `• ${item.subject}: ${item.status || `${item.value}/${item.maximum || "—"} (المحصلة)${item.pendingExam ? " (بانتظار الامتحان)" : ""}`}`,
       ...(item.assessments || []).map(mark => `  - ${mark.name}: ${mark.value}/${mark.maximum || "—"}`),
     ]) : ["• لا توجد علامات محفوظة"]),
     "",

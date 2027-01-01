@@ -54,7 +54,9 @@ import { inspectDaftarBackup } from "./legacy-backup-inspector.js";
 import { attendanceDateKey, formatClassRoster, getDailyWidgetStatus, parseStudentNames, summarizeAttendance } from "./student-tools.js";
 import { calculateGradebookTotals, normalizeMarkInput } from "./gradebook.js";
 import { formatGradeInArabicWords } from "./arabic-grade-words.js";
-import { calculateSciencePairSummary, calculateSubjectResult } from "./science-summary.js";
+import { MarkCell, ReviewList } from "./grade-review.jsx";
+import { markKey, reviewBook, rowStatus, writeMark } from "./grade-review.js";
+import { displayedSciencePair, calculateSubjectResult } from "./science-summary.js";
 import { buildStudentHomeworkMessage, filterHomeworkForClass, getHomeworkStatus, setHomeworkStatus, summarizeHomework } from "./homework.js";
 import { buildStudentIdentityCardHtml, buildStudentProfileHtml, buildStudentProfileShareText, collectStudentProfile } from "./student-profile.js";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
@@ -764,20 +766,33 @@ function App() {
   };
   const updateBook = (next) =>
     setGradebooks((g) => ({ ...g, [bookKey]: next }));
+  // Incomplete keystrokes never enter persistent storage or sync.
+  const [markDrafts, setMarkDrafts] = useState({});
+  const changeDraft = (key, value) => setMarkDrafts(prev => {
+    const next = { ...prev };
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+    return next;
+  });
+  const review = reviewBook(classStudents, book, bookKey, markDrafts);
+  const invalidMarks = review.invalid.length > 0;
+  const incomplete = review.missing.length + review.absent.length > 0 || !book.columns.length;
+  const invalidRows = new Set(review.invalid.map(entry => entry.i));
+  const hasAbsences = Object.values(book.absences || {}).some(row => Object.values(row).some(Boolean));
   const applyOfficialDistribution = () => {
     const columns = officialGradeColumns(grade, subject);
     if (!columns) return;
     const hasMarks = Object.values(book.marks || {}).some(row =>
       Object.values(row || {}).some(value => value !== "" && value != null));
-    if (hasMarks) {
+    if (hasMarks || hasAbsences || invalidMarks) {
       window.alert("هذا الدفتر يحتوي على علامات محفوظة. حفاظًا عليها، لا يمكن استبدال أعمدته تلقائيًا. أنشئ نسخة احتياطية وعدّل الأعمدة يدويًا.");
       return;
     }
-    updateBook({ ...book, columns });
+    updateBook({ ...book, columns, gradingScheme: undefined });
   };
   const applyFirstTermScheme = () => {
     const hasMarks = Object.values(book.marks || {}).some((row) => Object.values(row || {}).some((value) => value !== "" && value != null));
-    if (hasMarks) {
+    if (hasMarks || hasAbsences || invalidMarks) {
       window.alert("هذا الدفتر يحتوي على علامات محفوظة. لم نغيّرها. أنشئ نسخة احتياطية أولًا، ثم انقل العلامات يدويًا إلى الأعمدة الجديدة لتجنب تغيير درجات الطلاب.");
       return;
     }
@@ -799,23 +814,21 @@ function App() {
   const deleteColumn = (id) => {
     const marks = structuredClone(book.marks || {});
     Object.values(marks).forEach((m) => delete m[id]);
+    const absences = structuredClone(book.absences || {});
+    Object.values(absences).forEach(row => delete row[id]);
     updateBook({
       ...book,
       columns: book.columns.filter((c) => c.id !== id),
+      absences,
       marks,
     });
   };
-  const setMark = (sid, cid, val) =>
-    updateBook({
-      ...book,
-      marks: {
-        ...book.marks,
-        [sid]: {
-          ...(book.marks[sid] || {}),
-          [cid]: normalizeMarkInput(val, book.columns.find((column) => column.id === cid)?.max),
-        },
-      },
-    });
+  const commitMark = (sid, column, value, absent) => {
+    const next = writeMark(book, sid, column, value, absent);
+    if (next === book) return;
+    updateBook(next);
+    changeDraft(markKey(bookKey, sid, column.id), undefined);
+  };
   const officialMax = officialGradeMaximum(grade, subject);
   const firstTermScheme = isEleventhStatistics || book.gradingScheme === FIRST_TERM_SCHEME_ID;
   const firstTermMaximum = Number(book.columns.find((column) => column.id === "term1_exam")?.max) || defaultSubjectMaximum;
@@ -1685,12 +1698,27 @@ ${sourceExcerpt}
     }
   };
   const exportRef = useRef(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const openExport = (reviewFirst = false) => {
+    setReviewOpen(reviewFirst || invalidMarks);
+    exportRef.current.showModal();
+  };
+  const jumpToMark = (i, j) => {
+    exportRef.current.close();
+    setTab("gradebook");
+    requestAnimationFrame(() => {
+      const input = document.getElementById("score-" + i + "-" + j);
+      input?.scrollIntoView({ block: "center", inline: "center" });
+      input?.focus({ preventScroll: true });
+      input?.select();
+    });
+  };
   const currentSheet = () => gradeSheet({
     title: [schoolSettings.school, "دفتر العلامات", subject].filter(Boolean).join(" • "),
     subtitle: [grade, "الشعبة " + section, schoolSettings.year, subjectTeachers[subject] || schoolSettings.teacher].filter(Boolean).join(" • "),
     students: classStudents, book, calc, stats: isStatisticsSubject, eleventh: isEleventhStatistics,
     term: firstTermScheme, split: Boolean(split200 && finalExamColumn),
-    science: showSciencePairSummary ? s => calculateSciencePairSummary(gradebooks, grade, section, s.id, officialGradeMaximum) : null,
+    science: showSciencePairSummary ? s => displayedSciencePair(gradebooks, grade, section, s.id, officialGradeMaximum) : null,
   });
   const buildGradebookHtml = () => gradePrint(currentSheet());
   const saveExcel = async () => {
@@ -1719,10 +1747,11 @@ ${sourceExcerpt}
     const cards = classStudents
       .map((s) => {
         const c = calc(s);
+        const pending = rowStatus(book, s.id).label;
         const scienceDetails = isGeneralScience
           ? `<table style="width:100%;border-collapse:collapse;margin:14px 0"><tr>${scienceTotalColumns.map((col) => `<th style="border:1px solid #aaa;padding:7px">${col.name}</th>`).join("")}</tr><tr>${scienceTotalColumns.map((col) => `<td style="border:1px solid #aaa;padding:7px;text-align:center">${book.marks[s.id]?.[col.id] ?? "—"}/${col.max}</td>`).join("")}</tr></table>`
           : "";
-        return `<section style="page-break-after:always;border:2px solid #1c3f66;padding:24px"><h2>جلاء مدرسي</h2><p><b>الطالب:</b> ${s.name}</p><p><b>الصف:</b> ${grade} — <b>الشعبة:</b> ${section}</p><p><b>المادة:</b> ${subject}</p>${scienceDetails}<h3>المجموع: ${c.got}/${c.max} — النسبة: ${c.pct}%</h3><p><b>ملاحظات:</b> ______________________________</p></section>`;
+        return `<section style="page-break-after:always;border:2px solid #1c3f66;padding:24px"><h2>جلاء مدرسي</h2><p><b>الطالب:</b> ${s.name}</p><p><b>الصف:</b> ${grade} — <b>الشعبة:</b> ${section}</p><p><b>المادة:</b> ${subject}</p>${scienceDetails}<h3>${pending || `المجموع: ${c.got}/${c.max} — النسبة: ${c.pct}%`}</h3><p><b>ملاحظات:</b> ______________________________</p></section>`;
       })
       .join("");
     return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>body{font-family:Arial;margin:0;padding:16px}</style></head><body>${cards}</body></html>`;
@@ -1739,6 +1768,10 @@ ${sourceExcerpt}
       w.document.write(html + "<script>onload=()=>print()</script>");
       w.document.close();
     }
+  };
+  const requestPrint = () => {
+    if (invalidMarks || incomplete || !classStudents.length) openExport(true);
+    else printGradebook();
   };
   const printGradebook = () => {
     const html = buildGradebookHtml();
@@ -1768,17 +1801,27 @@ ${sourceExcerpt}
   const previewStudents = classStudents.map((s) => ({
     student: s,
     ...calc(s),
+    pending: rowStatus(book, s.id).label,
   }));
   return (
     <div className={`app ${tab === "board" ? "board-mode" : ""}`}>
       <dialog className="grade-export" ref={exportRef} aria-labelledby="grade-export-title">
         <h3 id="grade-export-title">تصدير من معلّم</h3>
         <p>{subject} • {grade} • الشعبة {section}<br />عدد الطلاب: {classStudents.length}{!classStudents.length && " • اختر شعبة فيها طلاب لتصدير العلامات."}</p>
-        <button type="button" disabled={!classStudents.length} onClick={()=>{exportRef.current.close();saveExcel();}}>
-          <FileSpreadsheet/><span><strong>دفتر العلامات • Excel</strong><small>ملف قابل للتعديل للشعبة والمادة المحددتين</small></span>
+        {classStudents.length > 0 && <>
+          <button type="button" className="review-action" aria-expanded={reviewOpen}
+            onClick={()=>setReviewOpen(!reviewOpen)}>مراجعة قبل التصدير {reviewOpen ? "▴" : "▾"}</button>
+          <p>غير مرصود: {review.missing.length} · غائب: {review.absent.length} · صفر: {review.zero.length}</p>
+          {invalidMarks ? <p className="review-alert" role="alert">صحّح القيم غير الصالحة ({review.invalid.length}) أو تراجع عنها قبل التصدير.</p>
+            : incomplete ? <p>يمكن حفظ مسوّدة فقط. الغياب والخانات الناقصة لا يُحسبان صفرًا.</p>
+            : <p>اكتمل رصد علامات المادة. الصفر علامة مسجّلة.</p>}
+          {reviewOpen && <ReviewList groups={review} jump={jumpToMark}/>}
+        </>}
+        <button type="button" disabled={!classStudents.length || invalidMarks} onClick={()=>{exportRef.current.close();saveExcel();}}>
+          <FileSpreadsheet/><span><strong>دفتر العلامات • Excel</strong><small>{incomplete ? "تصدير مسوّدة" : "ملف قابل للتعديل للشعبة والمادة المحددتين"}</small></span>
         </button>
-        <button type="button" disabled={!classStudents.length} onClick={()=>{exportRef.current.close();printGradebook();}}>
-          <PrinterIcon/><span><strong>طباعة أو حفظ PDF</strong><small>اختر «حفظ بصيغة PDF» من نافذة الطباعة</small></span>
+        <button type="button" disabled={!classStudents.length || invalidMarks} onClick={()=>{exportRef.current.close();printGradebook();}}>
+          <PrinterIcon/><span><strong>طباعة أو حفظ PDF</strong><small>{incomplete && "طباعة مسوّدة • "}اختر «حفظ بصيغة PDF» من نافذة الطباعة</small></span>
         </button>
         <button type="button" onClick={()=>{exportRef.current.close();exportSettingsBackup();}}>
           <Download/><span><strong>نسخة احتياطية كاملة • JSON</strong><small>كل الشعب والمواد والصور والكتب. احفظها في مكان خاص.</small></span>
@@ -1846,7 +1889,7 @@ ${sourceExcerpt}
             </div>
             <div className="preview-list">
               {previewStudents.length ? (
-                previewStudents.map(({ student, got, max, pct }) => (
+                previewStudents.map(({ student, got, max, pct, pending }) => (
                   <article className="student-report-preview" key={student.id}>
                     <div className="report-badge">
                       <GraduationCap size={22} />
@@ -1860,9 +1903,9 @@ ${sourceExcerpt}
                     </div>
                     <div className="report-score">
                       <strong>
-                        {got}/{max}
+                        {pending || `${got}/${max}`}
                       </strong>
-                      <span>{pct}%</span>
+                      {!pending && <span>{pct}%</span>}
                     </div>
                   </article>
                 ))
@@ -2170,7 +2213,7 @@ ${sourceExcerpt}
                 {studentProfile.legacyStatus && <p className="note">حالة حضور قديمة محفوظة بلا تاريخ: {studentProfile.legacyStatus === "absent" ? "غائب" : studentProfile.legacyStatus === "late" ? "متأخر" : "حاضر"}</p>}
                 <section className="profile-block">
                   <h3>العلامات والمحصلات</h3>
-                  {studentProfile.grades.length ? <div className="profile-table-scroll"><table className="student-profile-table"><thead><tr><th>المادة</th><th>المحصلة</th><th>الدرجة العظمى</th><th>الحالة</th></tr></thead><tbody>{studentProfile.grades.map(item=><tr key={item.subject}><td>{item.subject}</td><td>{item.value}</td><td>{item.maximum || "—"}</td><td>{item.pendingExam ? "بانتظار الامتحان" : "—"}</td></tr>)}</tbody></table></div> : <p className="empty-state">لا توجد علامات محفوظة لهذا الطالب بعد.</p>}
+                  {studentProfile.grades.length ? <div className="profile-table-scroll"><table className="student-profile-table"><thead><tr><th>المادة</th><th>المحصلة</th><th>الدرجة العظمى</th><th>الحالة</th></tr></thead><tbody>{studentProfile.grades.map(item=><tr key={item.subject}><td>{item.subject}</td><td>{item.value}</td><td>{item.maximum || "—"}</td><td>{item.status || "—"}</td></tr>)}</tbody></table></div> : <p className="empty-state">لا توجد علامات محفوظة لهذا الطالب بعد.</p>}
                 </section>
                 <section className="profile-block">
                   <h3>سجل الحضور والغياب</h3>
@@ -2339,8 +2382,9 @@ ${sourceExcerpt}
                       {editMode ? <Save size={17} /> : <Edit3 size={17} />}{" "}
                       {editMode ? "حفظ" : "تعديل"}
                     </button>
-                    <button type="button" onClick={()=>exportRef.current.showModal()}><Download size={17}/> تصدير</button>
-                    <button className="primary" onClick={printGradebook}>
+                    <button type="button" onClick={()=>openExport(true)}><CheckCircle2 size={17}/> مراجعة قبل التصدير</button>
+                    <button type="button" onClick={()=>openExport()}><Download size={17}/> تصدير</button>
+                    <button className="primary" onClick={requestPrint}>
                       <PrinterIcon size={17} /> طباعة
                     </button>
                   </div>
@@ -2348,7 +2392,7 @@ ${sourceExcerpt}
                 {editMode && (
                   <div className="column-tools">
                     {usesFirstTermScheme && !firstTermScheme && <button type="button" onClick={applyFirstTermScheme}>اعتماد نظام الفصل الأول (25 / 25 / 50 + امتحان حسب الدرجة العظمى)</button>}
-                    {officialGradeMaximum(grade, subject) != null && (
+                    {!isEleventhStatistics && officialGradeMaximum(grade, subject) != null && (
                       <button type="button" onClick={applyOfficialDistribution}>
                         {isTeacherSpecified200Subject(subject)
                           ? "اعتماد بنية الأعمال 200 والامتحان 200"
@@ -2362,6 +2406,7 @@ ${sourceExcerpt}
                     <span>اسم البند والعلامة العظمى قابلان للتعديل.</span>
                   </div>
                 )}
+                <p className="note">اكتب العلامة ثم انتقل للخانة التالية لحفظها. «غ» لتسجيل الغياب أو إلغائه، و«—» تعني غير مرصود. الصفر علامة فعلية.</p>
                 <div className="tablewrap">
                   <table className="gradebook">
                     <thead>
@@ -2415,40 +2460,36 @@ ${sourceExcerpt}
                       {classStudents.map((s, i) => {
                         const c = calc(s);
                         const pair = showSciencePairSummary
-                          ? calculateSciencePairSummary(gradebooks, grade, section, s.id, officialGradeMaximum)
+                          ? displayedSciencePair(gradebooks, grade, section, s.id, officialGradeMaximum)
                           : null;
-                        const finalValue = c.final == null && c.split ? null : c.got;
+                        const { label, workPending } = rowStatus(book, s.id);
+                        const pending = invalidRows.has(i) ? "راجع العلامات" : label || (c.final == null && c.split ? "بانتظار الامتحان" : "");
+                        const finalValue = pending ? null : c.got;
                         const failing = finalValue != null && c.max > 0 && finalValue < c.max / 2;
                         return (
                           <tr key={s.id}>
                             <td>{i + 1}</td>
                             <td className="namecol">{s.name}</td>
-                            {book.columns.map((col) => (
-                              <td key={col.id}>
-                                <input
-                                  className="mark"
-                                  type="number"
-                                  value={book.marks[s.id]?.[col.id] ?? ""}
-                                  onChange={(e) =>
-                                    setMark(s.id, col.id, e.target.value)
-                                  }
-                                  placeholder="—"
-                                />
-                              </td>
-                            ))}
-                            {c.split && <td><b>{c.works}/{c.firstTerm ? firstTermMaximum : officialMax}</b></td>}
+                            {book.columns.map((col, j) => {
+                              const key = markKey(bookKey, s.id, col.id);
+                              return <MarkCell key={key} student={s} column={col} book={book}
+                                cellId={`score-${i}-${j}`} draft={markDrafts[key]}
+                                onDraft={value => changeDraft(key, value)}
+                                onCommit={(value, absent) => commitMark(s.id, col, value, absent)} />;
+                            })}
+                            {c.split && <td><b>{workPending || invalidRows.has(i) ? "—" : `${c.works}/${c.firstTerm ? firstTermMaximum : officialMax}`}</b></td>}
                             <td>
                               <b>
-                                <span className={failing ? "failing-mark" : ""}>{c.final == null && c.split ? "بانتظار الامتحان" : `${c.got}/${c.max}`}</span>
+                                <span className={failing ? "failing-mark" : ""}>{pending || `${c.got}/${c.max}`}</span>
                               </b>
                             </td>
                             <td>
-                              <b>{c.pct}%</b>
+                              <b>{pending ? "—" : `${c.pct}%`}</b>
                             </td>
                             {pair && <>
-                              <td><b>{pair.science ?? "—"}</b></td>
-                              <td><b>{pair.physicsChemistry ?? "—"}</b></td>
-                              <td><b>{pair.total ?? "—"}</b></td>
+                              <td><b>{invalidRows.has(i) ? "—" : pair.science ?? "—"}</b></td>
+                              <td><b>{invalidRows.has(i) ? "—" : pair.physicsChemistry ?? "—"}</b></td>
+                              <td><b>{invalidRows.has(i) ? "—" : pair.total ?? "—"}</b></td>
                             </>}
                             <td><b className={failing ? "failing-mark" : ""}>{finalValue == null ? "—" : formatGradeInArabicWords(finalValue)}</b></td>
                           </tr>
@@ -2519,10 +2560,10 @@ ${sourceExcerpt}
                     <span className="eyebrow">التقارير والجلاء</span>
                     <h2>جاهز للطباعة</h2>
                   </div>
-                  <div className="actions"><button type="button" onClick={()=>exportRef.current.showModal()}><Download size={17}/> تصدير</button></div>
+                  <div className="actions"><button type="button" onClick={()=>openExport()}><Download size={17}/> تصدير</button></div>
                 </div>
                 <div className="reportcards">
-                  <button className="reportcard" onClick={printGradebook}>
+                  <button className="reportcard" onClick={requestPrint}>
                     <TableProperties />
                     <strong>دفتر العلامات</strong>
                     <span>أسماء الطلاب + البنود + المجاميع والنسب</span>
@@ -2530,7 +2571,7 @@ ${sourceExcerpt}
                   </button>
                   <button
                     className="reportcard"
-                    onClick={() => setReportPreview(true)}
+                    onClick={() => invalidMarks ? openExport(true) : setReportPreview(true)}
                   >
                     <GraduationCap />
                     <strong>جلاء مدرسي</strong>

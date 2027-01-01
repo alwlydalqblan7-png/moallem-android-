@@ -2,10 +2,10 @@ const { app, BrowserWindow, shell } = require("electron");
 const path = require("node:path");
 
 const trial = require("../package.json").moallemTrial === true;
-const profile = trial ? "MoallemExportTrial2027" : "MoallemDesktop";
+const profile = trial ? "MoallemReviewTrial2027" : "MoallemDesktop";
 app.setName(profile);
 app.setPath("userData", path.join(app.getPath("appData"), profile));
-if (trial) app.setAppUserModelId("com.taifdigital.moallem.desktop.exporttrial27");
+if (trial) app.setAppUserModelId("com.taifdigital.moallem.desktop.reviewtrial27");
 
 function createWindow() {
   const window = new BrowserWindow({

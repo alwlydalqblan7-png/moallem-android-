@@ -1,3 +1,4 @@
+import { rowStatus } from "./grade-review.js";
 import { calculateGradebookTotals, normalizeMarkInput } from "./gradebook.js";
 import { calculateFirstTermResult, FIRST_TERM_SCHEME_ID } from "./semester-grade-scheme.js";
 
@@ -43,8 +44,26 @@ export function calculateSciencePairSummary(gradebooks, grade, section, studentI
   return {
     science: hasScience ? science.value ?? science.earned : null,
     physicsChemistry: hasPhysicsChemistry ? physicsChemistry.value ?? physicsChemistry.earned : null,
-    total: hasScience && hasPhysicsChemistry
+    total: hasScience && hasPhysicsChemistry &&
+      !science.pendingExam && !physicsChemistry.pendingExam &&
+      !rowStatus(scienceBook, studentId).label && !rowStatus(physicsChemistryBook, studentId).label
       ? (science.value ?? science.earned) + (physicsChemistry.value ?? physicsChemistry.earned)
       : null,
+  };
+}
+
+// Keep the numeric helper compatible with legacy coursework previews.
+// On a result sheet, never show that coursework as a completed subject.
+export function displayedSciencePair(gradebooks, grade, section, sid, getMaximum) {
+  const values = calculateSciencePairSummary(gradebooks, grade, section, sid, getMaximum);
+  const display = (subject, value) => {
+    const book = gradebooks[grade + "|" + section + "|" + subject];
+    if (!book?.columns?.length) return null;
+    return rowStatus(book, sid).label || value;
+  };
+  return {
+    science: display("العلوم", values.science),
+    physicsChemistry: display("الفيزياء والكيمياء", values.physicsChemistry),
+    total: values.total ?? "بانتظار المادتين",
   };
 }

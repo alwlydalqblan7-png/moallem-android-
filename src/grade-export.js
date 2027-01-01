@@ -1,3 +1,4 @@
+import { cellMark, rowStatus } from "./grade-review.js";
 import { zipSync, strToU8 } from "fflate";
 import { formatGradeInArabicWords } from "./arabic-grade-words.js";
 
@@ -15,20 +16,24 @@ export function gradeSheet({ title, subtitle, students, book, calc, science, sta
     final + (max ? " /" + max : ""), "النسبة",
     ...(science ? ["محصلة العلوم", "محصلة الفيزياء والكيمياء", "مجموع المحصلتين"] : []), "كتابة"];
   const percent = 3 + labels.length + Number(work);
+  let draft = false;
   const rows = students.map((s, i) => {
     const c = results[i], pair = science?.(s);
     const marks = book.columns.map(col => {
-      const value = book.marks[s.id]?.[col.id];
-      return value == null || value === "" ? null : Number(value);
+      const { kind, value } = cellMark(book, s.id, col);
+      if (kind === "invalid") throw new Error("صحّح العلامات غير الصالحة قبل التصدير.");
+      return kind === "missing" ? null : value;
     });
-    const empty = marks.every(v => v == null);
-    const pending = c.split && (c.final == null || c.pendingExam);
-    return [i+1, s.name, ...marks, ...(work ? [empty ? null : c.works] : []),
-      pending ? "بانتظار الامتحان" : empty ? null : c.got,
-      empty || pending ? null : Math.round(c.pct * 10) / 1000,
+    const {label, workPending} = rowStatus(book, s.id);
+    const pending = label || (c.split && (c.final == null || c.pendingExam) ? "بانتظار الامتحان" : "");
+    if (pending) draft = true;
+    return [i+1, s.name, ...marks, ...(work ? [workPending || marks.every(v => v == null) ? null : c.works] : []),
+      pending || c.got,
+      pending ? null : Math.round(c.pct * 10) / 1000,
       ...(science ? [pair?.science, pair?.physicsChemistry, pair?.total] : []),
-      empty || pending ? null : formatGradeInArabicWords(c.got)];
+      pending ? null : formatGradeInArabicWords(c.got)];
   });
+  if (draft) title += " • مسوّدة";
   return { title, subtitle, headers, rows, percent };
 }
 
@@ -36,18 +41,43 @@ const escape = v => String(v ?? "").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "")
   .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
 export function gradePrint({title, subtitle, headers, rows, percent}) {
+  // Keep the identity in the repeating table head. Let the print engine
+  // count physical pages: wrapped names and scores change row heights.
+  const labels = headers.map(h => '<th scope="col">' +
+    escape(h).replace(/ \/(\d+(?:\.\d+)?)$/, '<small>من $1</small>') + '</th>').join("");
+  // Give textual totals (e.g. "بانتظار المادتين") room without forcing
+  // every mark to wrap, or wasting a second line on every student.
+  const columns = headers.slice(2, -1).map((_, j) => {
+    const i = j + 2;
+    const status = headers.length <= 13 && i >= percent - 1 &&
+      rows.some(row => typeof row[i] === "string" && row[i].length > 7);
+    return status ? '<col style="width:9.4%">' : '<col>';
+  }).join("");
   const table = rows.map(row => "<tr>" + row.map((v,i) => {
     const value = i === percent && v != null ? Math.round(v * 1000)/10 + "%" : v;
     const low = (i === percent-1 || i === headers.length-1) && row[percent] != null && row[percent] < 0.5;
-    return '<td' + (low ? ' class="failing-mark"' : '') + '>' + escape(value) + '</td>';
+    const status = typeof v === "string" && i >= percent-1 && i < headers.length-1;
+    return '<td' + (low ? ' class="failing-mark"' : '') + '>' +
+      (status ? '<small>' + escape(value) + '</small>' : escape(value)) + '</td>';
   }).join("") + "</tr>").join("");
   return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>دفتر العلامات</title><style>
-  @page{size:A4 landscape;margin:10mm}body{font-family:Arial,sans-serif;text-align:center;color:#152f4d}
-  h1{font-size:17pt;margin:0}p{font-size:11pt}table{border-collapse:collapse;width:100%;font-size:${headers.length>13?8:10}pt}
-  th,td{padding:5px 3px;border:1px solid #8292a5;overflow-wrap:break-word}thead{display:table-header-group}
-  th{background:#e4eef7}td:nth-child(2){width:13%;text-align:right}td:last-child{width:14%}tr{break-inside:avoid}
-  .failing-mark{color:#ac1919;text-decoration:underline}</style></head><body><h1>${escape(title)}</h1>
-  <p>${escape(subtitle)}</p><table><thead><tr>${headers.map(h=>"<th>"+escape(h)+"</th>").join("")}</tr></thead>
+  @page{size:A4 landscape;margin:14mm 10mm 10mm;
+    @top-left{content:"صفحة " counter(page) " من " counter(pages);direction:rtl;
+      font:bold 10pt Arial,sans-serif;color:#176b73;vertical-align:middle}}
+  body{margin:0;font-family:Arial,sans-serif;text-align:center;color:#152f4d}
+  table{border-collapse:collapse;table-layout:fixed;width:100%;font-size:${headers.length>13?8:10}pt;line-height:1.4}
+  thead{display:table-header-group}thead,tr{break-inside:avoid}
+  th,td{padding:4px 3px;border:1px solid #8292a5;overflow-wrap:anywhere}
+  th{background:#e4eef7}small{display:block;font-size:90%;font-weight:normal}
+  .heading{border:0;border-bottom:2px solid #176b73;background:none;padding:0 0 6pt}
+  .identity{display:flex;justify-content:space-between;align-items:baseline;gap:8pt;text-align:right}
+  h1{font-size:14pt;margin:0}p{font-size:10pt;margin:0;text-align:left}
+  td:nth-child(2){text-align:right}td:nth-child(${percent+1}){direction:ltr}
+  .failing-mark{color:#ac1919;text-decoration:underline}</style></head>
+  <body><table><colgroup><col style="width:3.5%"><col style="width:16%">
+  ${columns}<col style="width:16%"></colgroup><thead>
+  <tr><th class="heading" colspan="${headers.length}"><div class="identity">
+  <h1>${escape(title)}</h1><p>${escape(subtitle)}</p></div></th></tr><tr>${labels}</tr></thead>
   <tbody>${table}</tbody></table></body></html>`;
 }
 
@@ -90,14 +120,17 @@ export function gradeWorkbook({title, subtitle, headers, rows, percent}) {
       <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
       <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`,
     "_rels/.rels": rels([["officeDocument","xl/workbook.xml"]]),
-    "xl/workbook.xml": `<workbook xmlns="${sheetNS}" xmlns:r="${relNS}"><sheets><sheet name="دفتر العلامات" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    "xl/workbook.xml": `<workbook xmlns="${sheetNS}" xmlns:r="${relNS}"><sheets><sheet name="دفتر العلامات" sheetId="1" r:id="rId1"/></sheets>
+      <definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">'دفتر العلامات'!$1:$3</definedName></definedNames></workbook>`,
     "xl/_rels/workbook.xml.rels": rels([["worksheet","worksheets/sheet1.xml"],["styles","styles.xml"]]),
     "xl/styles.xml": styles,
     "xl/worksheets/sheet1.xml": `<worksheet xmlns="${sheetNS}"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
       <sheetViews><sheetView rightToLeft="1" workbookViewId="0"><pane ySplit="3" topLeftCell="A4" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
       <cols>${columns}</cols><sheetData>${body}</sheetData>
       <autoFilter ref="A3:${last}${rows.length+3}"/><mergeCells count="2"><mergeCell ref="A1:${last}1"/><mergeCell ref="A2:${last}2"/></mergeCells>
-      <pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/></worksheet>`
+      <pageMargins left="0.35" right="0.35" top="0.55" bottom="0.4" header="0.18" footer="0.18"/>
+      <pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/>
+      <headerFooter><oddHeader>&amp;Cصفحة &amp;P من &amp;N</oddHeader></headerFooter></worksheet>`
   };
   return zipSync(Object.fromEntries(Object.entries(files).map(([path,xml])=>[path,strToU8(xml)])));
 }

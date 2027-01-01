@@ -1,0 +1,16 @@
+.mark-entry{display:inline-flex;align-items:center;gap:4px}
+.mark-entry .mark{width:64px}
+.mark-entry .mark:focus{outline:3px solid #18837b;outline-offset:1px}
+.mark-entry .mark[aria-invalid=true]{border:2px solid #b42318;background:#fff3f1}
+.mark-entry button,.mark-error button{padding:4px;min-width:32px;min-height:32px;border:1px solid #ccdadf;color:#385365;background:#f7fafc;border-radius:8px}
+.mark-entry button[aria-pressed=true]{background:#875400;border-color:#875400;color:white}
+.mark-entry:has([aria-pressed=true]) input::placeholder{color:#875400;opacity:1}
+.mark-error{font-size:12px;max-width:105px;color:#a42319;line-height:1.6;white-space:normal}
+.mark-error button{display:block;margin:4px auto}
+.review-list{max-height:43dvh;overflow:auto;margin:8px 0}
+.review-list summary{cursor:pointer;color:#193a51;padding:9px;background:#edf4f7;border-radius:7px;margin-bottom:4px;font-weight:bold}
+.grade-export .review-list button{font-size:14px;padding:10px;margin:3px 0;background:white;justify-content:space-between;border-bottom:1px solid #e0e7ef;border-radius:0}
+.grade-export .review-list button span:last-child{white-space:nowrap;color:#12685d}
+.grade-export .review-action{background:#14695f;color:white}
+.grade-export .review-alert{color:#9b2c1c;font-weight:bold}
+.gradebook .mark-cell input{scroll-margin-inline-start:165px;scroll-margin-top:90px}
