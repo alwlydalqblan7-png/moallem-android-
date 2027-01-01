@@ -44,3 +44,9 @@ test("reject incomplete export before any restore writes",()=>{
     assert.throws(()=>previewTransfer({...valid,data},item.format));
   }
 });
+test("desktop and mobile home screens identify the same primary edition",()=>{
+  const text=readFileSync(source("src/main.jsx"),"utf8");
+  assert.ok(text.includes("معلّم الأساسي • 2.8.0"));
+  assert.ok(!text.includes("معلّم V2.5"));
+  assert.ok(text.includes("const seedStudents = [];"));
+});
