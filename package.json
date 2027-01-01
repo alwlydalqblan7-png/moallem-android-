@@ -45,6 +45,7 @@
     "@capacitor/local-notifications": "^7.0.7",
     "@capgo/capacitor-printer": "^7.0.0",
     "@vitejs/plugin-react": "latest",
+    "fflate": "^0.8.4",
     "lucide-react": "latest",
     "pdfjs-dist": "latest",
     "react": "latest",

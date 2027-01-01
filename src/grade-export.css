@@ -1,0 +1,10 @@
+.grade-export{max-width:min(430px,92vw);width:100%;max-height:90dvh;padding:20px;background:#fff;color:var(--ink);border:0;border-radius:20px;box-shadow:0 20px 60px #0e243b36}
+.grade-export::backdrop{background:rgb(15 36 58 / .5)}
+.grade-export h3{margin:0;font-size:20px}
+.grade-export p{margin:.6em 0 1.1em;line-height:1.6;font-size:14px;color:#476076}
+.grade-export button{width:100%;display:flex;align-items:center;text-align:start;gap:12px;padding:13px 12px;margin-top:9px;border-radius:13px;background:#f5f9fd;color:var(--navy);border:1px solid #dae5ef;font:inherit;cursor:pointer}
+.grade-export button:hover{background:#ebf5ff}
+.grade-export button:disabled{opacity:.5}
+.grade-export button svg{color:#176b73;flex-shrink:0}
+.grade-export button small{display:block;margin-top:4px;color:#476076;line-height:1.5}
+.grade-export button:last-child{justify-content:center;background:white}

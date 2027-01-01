@@ -36,13 +36,15 @@ import {
   Share2,
   RefreshCw,
   Bell,
-  Camera,
+  Camera, Download, FileSpreadsheet,
 } from "lucide-react";
 import { Printer } from "@capgo/capacitor-printer";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { App as CapacitorApp } from "@capacitor/app";
 import { LocalNotifications } from "@capacitor/local-notifications";
 import "./styles.css";
+import "./grade-export.css";
+import { gradeSheet, gradePrint, gradeWorkbook } from "./grade-export.js";
 import moallemIcon from "./assets/moallem-icon.png";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
@@ -103,6 +105,7 @@ const firstTermColumnsForSubject = (maximum, subjectName) => createFirstTermColu
   ...(subjectName === "الإحصاء" && column.id === "term1_quiz" ? { name: "مذاكرة" } : {}),
   ...(subjectName === "الإحصاء" && column.id === "term1_exam" ? { name: "الامتحان الأخير" } : {}),
 }));
+const mountSyncPanel = node => { if (node) window.dispatchEvent(new Event("moallem:sync-ready")); };
 const seedStudents = [
   { id: 1, name: "أحمد محمد", grade: "السابع", section: "أ" },
   { id: 2, name: "سارة خالد", grade: "السابع", section: "أ" },
@@ -455,6 +458,10 @@ function App() {
   };
   const importSettingsBackup = async (file) => {
     if (!file) return;
+    if (localStorage.getItem("moallem.sync.account")) {
+      window.alert("سجّل الخروج من مزامنة معلّم قبل الاستعادة حتى لا تُرفع بيانات النسخة إلى الحساب تلقائياً.");
+      return;
+    }
     try {
       const backup = JSON.parse(await file.text());
       const validated = validateMoallemBackup(backup);
@@ -1677,22 +1684,36 @@ ${sourceExcerpt}
       setAiLoading(false);
     }
   };
-  const buildGradebookHtml = () => {
-    const heads = book.columns.map((c) => `<th>${isStatisticsSubject && c.id === "term1_quiz" ? "مذاكرة" : c.name}<br><small>/${c.max}</small></th>`).join("");
-    const courseworkHead = firstTermScheme ? `<th>${isEleventhStatistics ? "محصلة الأعمال" : "درجة أعمال الفصل الأول"} /${firstTermMaximum}</th>` : split200 && finalExamColumn ? `<th>درجة الأعمال /${officialMax}</th>` : "";
-    const rows = classStudents.map((s, i) => {
-      const c = calc(s);
-      const coursework = c.split ? `<td>${c.works}/${c.firstTerm ? firstTermMaximum : officialMax}</td>` : "";
-      const final = c.final == null && c.split ? "بانتظار الامتحان" : `${c.got}/${c.max}`;
-      const finalValue = c.final == null && c.split ? null : c.got;
-      const failing = finalValue != null && c.max > 0 && finalValue < c.max / 2;
-      const failClass = failing ? ' class="failing-mark"' : "";
-      const written = finalValue == null ? "—" : formatGradeInArabicWords(finalValue);
-      const pair = showSciencePairSummary ? calculateSciencePairSummary(gradebooks, grade, section, s.id, officialGradeMaximum) : null;
-      return `<tr><td>${i + 1}</td><td>${s.name}</td>${book.columns.map((col) => `<td>${book.marks[s.id]?.[col.id] ?? ""}</td>`).join("")}${coursework}<td${failClass}>${final}</td><td>${c.pct}%</td>${pair ? `<td>${pair.science ?? "—"}</td><td>${pair.physicsChemistry ?? "—"}</td><td>${pair.total ?? "—"}</td>` : ""}<td${failClass}>${written}</td></tr>`;
-    }).join("");
-    const finalHead = split200 && finalExamColumn ? `العلامة النهائية /${officialMax}` : firstTermScheme ? `المعدل النهائي /${firstTermMaximum}` : "المجموع";
-    return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>body{font-family:Arial;padding:24px}h1,h2{text-align:center}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #333;padding:7px;text-align:center}.failing-mark{color:#c62828;text-decoration:underline;text-decoration-color:#c62828;text-decoration-thickness:2px}</style></head><body><h1>دفتر العلامات</h1><h2>${grade} — الشعبة ${section}</h2><p>المادة: ${subject}</p><table><tr><th>#</th><th>اسم الطالب</th>${heads}${courseworkHead}<th>${finalHead}</th><th>النسبة</th>${showSciencePairSummary ? "<th>محصلة العلوم</th><th>محصلة الفيزياء والكيمياء</th><th>مجموع المحصلتين</th>" : ""}<th>كتابة</th></tr>${rows}</table></body></html>`;
+  const exportRef = useRef(null);
+  const currentSheet = () => gradeSheet({
+    title: [schoolSettings.school, "دفتر العلامات", subject].filter(Boolean).join(" • "),
+    subtitle: [grade, "الشعبة " + section, schoolSettings.year, subjectTeachers[subject] || schoolSettings.teacher].filter(Boolean).join(" • "),
+    students: classStudents, book, calc, stats: isStatisticsSubject, eleventh: isEleventhStatistics,
+    term: firstTermScheme, split: Boolean(split200 && finalExamColumn),
+    science: showSciencePairSummary ? s => calculateSciencePairSummary(gradebooks, grade, section, s.id, officialGradeMaximum) : null,
+  });
+  const buildGradebookHtml = () => gradePrint(currentSheet());
+  const saveExcel = async () => {
+    try {
+      const bytes = gradeWorkbook(currentSheet());
+      const filename = "moallem-grades-" + localDateKey() + "-" + Date.now() + ".xlsx";
+      if (Capacitor.isNativePlatform()) {
+        let binary = "";
+        for (let i=0; i<bytes.length; i+=32768) binary += String.fromCharCode(...bytes.subarray(i,i+32768));
+        await BackupFile.save({ filename, content: btoa(binary) });
+        window.alert("تم حفظ دفتر العلامات بصيغة Excel.");
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    } catch (error) {
+      if (!String(error?.message || error).includes("CANCELLED")) window.alert("تعذر تصدير Excel: " + error.message);
+    }
   };
   const buildReportCardsHtml = () => {
     const cards = classStudents
@@ -1719,8 +1740,29 @@ ${sourceExcerpt}
       w.document.close();
     }
   };
-  const printGradebook = () =>
-    printDocument("دفتر العلامات", buildGradebookHtml());
+  const printGradebook = () => {
+    const html = buildGradebookHtml();
+    if (Capacitor.isNativePlatform()) return printDocument("دفتر العلامات", html);
+    // Set the source before attaching: avoid a second print from about:blank.
+    const frame = document.createElement("iframe");
+    frame.setAttribute("aria-hidden", "true");
+    frame.style.cssText = "position:fixed;width:0;height:0;border:none";
+    frame.srcdoc = html;
+    frame.onload = () => {
+      frame.onload = null;
+      try {
+        const win = frame.contentWindow;
+        win.addEventListener("afterprint", () => frame.remove(), {once:true});
+        win.focus();
+        win.print();
+        setTimeout(() => frame.remove(), 120000);
+      } catch {
+        frame.remove();
+        window.alert("تعذّر فتح نافذة الطباعة.");
+      }
+    };
+    document.body.appendChild(frame);
+  };
   const printReportCards = () =>
     printDocument("جلاء مدرسي", buildReportCardsHtml());
   const previewStudents = classStudents.map((s) => ({
@@ -1729,17 +1771,34 @@ ${sourceExcerpt}
   }));
   return (
     <div className={`app ${tab === "board" ? "board-mode" : ""}`}>
+      <dialog className="grade-export" ref={exportRef} aria-labelledby="grade-export-title">
+        <h3 id="grade-export-title">تصدير من معلّم</h3>
+        <p>{subject} • {grade} • الشعبة {section}<br />عدد الطلاب: {classStudents.length}{!classStudents.length && " • اختر شعبة فيها طلاب لتصدير العلامات."}</p>
+        <button type="button" disabled={!classStudents.length} onClick={()=>{exportRef.current.close();saveExcel();}}>
+          <FileSpreadsheet/><span><strong>دفتر العلامات • Excel</strong><small>ملف قابل للتعديل للشعبة والمادة المحددتين</small></span>
+        </button>
+        <button type="button" disabled={!classStudents.length} onClick={()=>{exportRef.current.close();printGradebook();}}>
+          <PrinterIcon/><span><strong>طباعة أو حفظ PDF</strong><small>اختر «حفظ بصيغة PDF» من نافذة الطباعة</small></span>
+        </button>
+        <button type="button" onClick={()=>{exportRef.current.close();exportSettingsBackup();}}>
+          <Download/><span><strong>نسخة احتياطية كاملة • JSON</strong><small>كل الشعب والمواد والصور والكتب. احفظها في مكان خاص.</small></span>
+        </button>
+        <button type="button" onClick={()=>exportRef.current.close()}>إغلاق</button>
+      </dialog>
       <header className="top">
         <div className="brand">
           <img src={moallemIcon} />
           <div>
             <h1>معلّم</h1>
-            <p>دفترك الرقمي اليومي</p>
+            <p>{import.meta.env.VITE_MOALLEM_TRIAL === "true" ? "تجربة • بيانات وهمية فقط" : "دفترك الرقمي اليومي"}</p>
           </div>
         </div>
-        <div className={`net ${online ? "on" : "off"}`}>
+        <div className="moallem-link">
+          <div id="moallem-sync-slot" ref={mountSyncPanel} />
+          <div className={`net ${online ? "on" : "off"}`}>
           {online ? <Wifi size={16} /> : <WifiOff size={16} />}{" "}
           {online ? "متصل" : "بدون إنترنت"}
+          </div>
         </div>
       </header>
       {!reportPreview && (
@@ -2280,6 +2339,7 @@ ${sourceExcerpt}
                       {editMode ? <Save size={17} /> : <Edit3 size={17} />}{" "}
                       {editMode ? "حفظ" : "تعديل"}
                     </button>
+                    <button type="button" onClick={()=>exportRef.current.showModal()}><Download size={17}/> تصدير</button>
                     <button className="primary" onClick={printGradebook}>
                       <PrinterIcon size={17} /> طباعة
                     </button>
@@ -2459,6 +2519,7 @@ ${sourceExcerpt}
                     <span className="eyebrow">التقارير والجلاء</span>
                     <h2>جاهز للطباعة</h2>
                   </div>
+                  <div className="actions"><button type="button" onClick={()=>exportRef.current.showModal()}><Download size={17}/> تصدير</button></div>
                 </div>
                 <div className="reportcards">
                   <button className="reportcard" onClick={printGradebook}>

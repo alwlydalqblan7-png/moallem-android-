@@ -1,3 +1,4 @@
+import { checkRecords, sameData, mergeThreeWay, replaceRecords } from "./sync-reconcile.js";
 const API = (import.meta.env.VITE_SYNC_API_URL || "https://moallem-sync.liondangerous65.workers.dev").trim().replace(/\/+$/, "").replace(/\/api$/i, "");
 const PREFIX = "m2_";
 const ACCOUNT_KEY = "moallem.sync.account";
@@ -14,42 +15,18 @@ const fromB64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 const toHex = (bytes) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
 const localKeys = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).filter(Boolean);
 const localData = () => Object.fromEntries(localKeys().filter((k) => k.startsWith(PREFIX)).sort().map((k) => [k, localStorage.getItem(k)]));
-const emptyData = (data) => Object.keys(data || {}).length === 0;
-const meaningfulLocalData = (data) => {
-  const read = (key, fallback) => { try { return JSON.parse(data?.[key] ?? "null") ?? fallback; } catch { return fallback; } };
-  const students = read("m2_students", []);
-  const seeded = [
-    { id: 1, name: "أحمد محمد", grade: "السابع", section: "أ" },
-    { id: 2, name: "سارة خالد", grade: "السابع", section: "أ" },
-    { id: 3, name: "وليد محمود", grade: "السابع", section: "أ" },
-    { id: 4, name: "لانا علي", grade: "السابع", section: "ب" },
-    { id: 5, name: "عمر حسن", grade: "الثامن", section: "أ" },
-    { id: 6, name: "ريم يوسف", grade: "الثامن", section: "أ" },
-  ];
-  const hasItems = (value) => Array.isArray(value) ? value.length > 0 :
-    value && typeof value === "object" ? Object.keys(value).length > 0 : Boolean(value);
-  const sameSeedRoster = Array.isArray(students) && JSON.stringify(students) === JSON.stringify(seeded);
-  if (Array.isArray(students) && students.length && !sameSeedRoster) return true;
-  for (const key of [
-    "m2_gradebooks", "m2_attendance", "m2_attendance_history", "m2_student_notes",
-    "m2_saved_preparations", "m2_knowledge_bank", "m2_homework",
-    "m2_curriculum_plans", "m2_weekly_schedule", "m2_library_books",
-  ]) if (hasItems(read(key, null))) return true;
-  const school = read("m2_school_settings", {});
-  return Object.values(school || {}).some((value) => typeof value === "string" && value.trim());
-};
-const sameData = (a, b) => {
-  const stable = (value) => JSON.stringify(Object.fromEntries(Object.entries(value || {}).sort(([x], [y]) => x.localeCompare(y))));
-  return stable(a) === stable(b);
-};
 const api = async (path, method = "GET", body = null, auth = true) => {
   if (!API) throw new Error("عنوان خدمة المزامنة غير مضبوط.");
   const headers = { "Content-Type": "application/json" };
   if (auth && account) { headers.Authorization = "Bearer " + account.token; headers["X-Moallem-Account"] = account.email; }
-  const res = await fetch(API + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) { const e = new Error(data.error || "تعذر الاتصال"); e.code = data.error; e.data = data; throw e; }
-  return data;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+  try {
+    const res = await fetch(API + path, { signal:controller.signal, method, headers, body: body ? JSON.stringify(body) : undefined });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { const e = new Error(data.error || "تعذر الاتصال"); e.code = data.error; e.data = data; throw e; }
+    return data;
+  } finally { clearTimeout(timeout); }
 };
 const db = () => new Promise((resolve, reject) => {
   const request = indexedDB.open(DB_NAME, 1);
@@ -58,7 +35,7 @@ const db = () => new Promise((resolve, reject) => {
   request.onerror = () => reject(request.error);
 });
 const localGet = async (key) => { const d = await db(); return new Promise((resolve, reject) => { const r = d.transaction(STORE).objectStore(STORE).get(key); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); }); };
-const localPut = async (key, value) => { const d = await db(); return new Promise((resolve, reject) => { const r = d.transaction(STORE, "readwrite").objectStore(STORE).put(value, key); r.onsuccess = () => resolve(); r.onerror = () => reject(r.error); }); };
+const localPut = async (key, value) => { const d = await db(); return new Promise((resolve, reject) => { const tx = d.transaction(STORE, "readwrite"); tx.objectStore(STORE).put(value, key); tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); }); };
 const localDelete = async (key) => { const d = await db(); return new Promise((resolve, reject) => { const r = d.transaction(STORE, "readwrite").objectStore(STORE).delete(key); r.onsuccess = () => resolve(); r.onerror = () => reject(r.error); }); };
 const deriveKey = async (password, saltHex) => {
   const material = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveKey"]);
@@ -84,110 +61,192 @@ const restoreAccount = async () => {
     cryptoKey = await localGet("key:" + account.email);
     baseline = await localGet("baseline:" + account.email) || null;
     version = Number(account.version) || 0;
-    return Boolean(cryptoKey);
+    if (!cryptoKey) throw new Error("key unavailable"); return true;
   } catch { account = null; return false; }
 };
-const applyData = async (data) => {
-  const backup = localData();
-  await localPut("pre-sync-backup:" + account.email, backup);
+let banner, dialog, statusText, pending = false, paused = false, lastMessage = "", lastKind = "";
+const status = (message, kind = "") => {
+  lastMessage = message;
+  lastKind = kind;
+  if (statusText) { statusText.textContent = message; statusText.dataset.kind = kind; }
+  if (banner) {
+    banner.title = message;
+    banner.dataset.kind = kind;
+    banner.textContent = !account ? "مزامنة معلّم" : kind === "error" ? "تعذّرت المزامنة" :
+      kind === "offline" ? "دون إنترنت" : kind === "review" ? "راجع المزامنة" :
+      kind === "ok" ? "المزامنة ✓" : "مزامنة…";
+  }
+};
+const checkLocal = local => {
+  if (!sameData(localData(), local)) throw new Error("تغيّرت بيانات الجهاز. اضغط زامن الآن للمراجعة من جديد.");
+};
+const remember = async data => {
+  await localPut("baseline:" + account.email, data);
+  baseline = data;
+};
+const applyData = async (data, local) => {
+  await localPut("pre-sync-backup:" + account.email, local);
+  checkLocal(local);
   applying = true;
   try {
-    for (const key of localKeys()) if (key.startsWith(PREFIX) && !(key in data)) localStorage.removeItem(key);
-    for (const [key, value] of Object.entries(data)) localStorage.setItem(key, value);
-    baseline = data; await localPut("baseline:" + account.email, data);
-    setTimeout(() => location.reload(), 250);
-  } finally { setTimeout(() => { applying = false; }, 1000); }
-};
-let banner, dialog, statusText;
-const status = (message, kind = "") => { if (statusText) { statusText.textContent = message; statusText.dataset.kind = kind; } };
-const localHasData = () => !emptyData(localData());
-const mergeThreeWay = (base, local, remote) => {
-  const merged = {}, conflicts = [];
-  const keys = new Set([...Object.keys(base || {}), ...Object.keys(local || {}), ...Object.keys(remote || {})]);
-  for (const key of keys) {
-    const b = base?.[key] ?? null, l = local?.[key] ?? null, r = remote?.[key] ?? null;
-    if (l === b) { if (r !== null) merged[key] = r; }
-    else if (r === b || l === r) { if (l !== null) merged[key] = l; }
-    else conflicts.push(key);
+    replaceRecords(localStorage, local, data);
+    await remember(data);
+    location.reload();
+  } catch (e) {
+    applying = false;
+    throw e;
   }
-  return { merged, conflicts };
 };
 const upload = async (data, expected) => {
   const snapshot = await encrypt(data);
   const result = await api("/api/data", "PUT", { expectedVersion: expected, snapshot });
+  if (result.version !== expected + 1) throw new Error("تعذر تأكيد الحفظ.");
   version = result.version; account.version = version; saveAccount();
-  baseline = data; await localPut("baseline:" + account.email, data);
   status("تمت المزامنة الآن", "ok");
 };
-const readRemote = async () => api("/api/data");
-const showConflict = (local, remote, remoteVersion, label = "وجدنا بيانات محفوظة على هذا الجهاز وفي الحساب.") => {
-  openDialog(label + " اختر النسخة التي تريد اعتمادها. سنحتفظ بنسخة محلية قبل الاستبدال.", [
-    ["اعتماد بيانات الحساب", async () => { const cloud = await decrypt(remote); await applyData(cloud); }],
-    ["اعتماد بيانات هذا الجهاز", async () => { await upload(local, remoteVersion); closeDialog(); }],
-  ]);
+const summary = data => JSON.parse(data.m2_students).length + " طالب، " +
+  Object.keys(JSON.parse(data.m2_gradebooks)).length + " دفتر علامات";
+const reportError = error => {
+  const msg = error.code === "snapshot_too_large" ? "حجم البيانات يتجاوز حد المزامنة. احتفظ بنسخة احتياطية ولا تحذف أي بيانات." :
+    error.code === "version_conflict" ? "تغيّر الحساب. اضغط زامن الآن لمراجعة أحدث نسخة." :
+    error?.message || "تعذرت المزامنة";
+  status(msg, "error");
+};
+const review = (message, actions) => {
+  pending = true;
+  status(message, "review");
+  openDialog(message, actions);
 };
 const synchronize = async () => {
-  if (!account || !cryptoKey || busy || !navigator.onLine) { if (!navigator.onLine) status("غير متصل؛ ستبقى البيانات على الجهاز", "offline"); return; }
-  busy = true; status("جارٍ مزامنة البيانات…");
+  if (pending || paused || applying || busy || !account || !cryptoKey) return;
+  if (!navigator.onLine) { status("غير متصل؛ ستبقى البيانات على الجهاز", "offline"); return; }
+  busy = true;
   try {
-    const remote = await readRemote(), local = localData(), remoteVersion = Number(remote.version) || 0;
-    version = remoteVersion; account.version = version; saveAccount();
-    if (!remote.snapshot) {
-      await upload(local, remoteVersion); return;
+    const remote = await api("/api/data");
+    if (!Number.isSafeInteger(remote.version) || remote.version < version ||
+        (remote.version === 0 ? remote.snapshot !== null : !remote.snapshot))
+      throw new Error("تعذر التحقق من إصدار الحساب؛ لم تُستبدل البيانات.");
+    const cloud = remote.snapshot ? checkRecords(await decrypt(remote.snapshot)) : null;
+    const local = checkRecords(localData());
+    const sendLocal = async () => {
+      checkLocal(local);
+      await upload(local, remote.version);
+      await remember(local);
+    };
+    if (!cloud) {
+      if (baseline) throw new Error("تعذر العثور على نسخة الحساب. لم تُرفع بيانات جديدة.");
+      return review("هذا الحساب فارغ. سيُرفع محتوى هذا الجهاز (" + summary(local) + ") مشفّراً، ثم تُرفع تعديلاته تلقائياً. استخدم بيانات تجريبية فقط.", [
+        ["ربط الجهاز ورفع النسخة", sendLocal],
+      ]);
     }
-    const cloud = await decrypt(remote.snapshot);
-    if (!baseline) {
-      if (emptyData(local) || !meaningfulLocalData(local)) { await applyData(cloud); return; }
-      if (sameData(local, cloud)) { baseline = local; await localPut("baseline:" + account.email, local); status("الجهاز متصل بالحساب", "ok"); return; }
-      showConflict(local, remote.snapshot, remoteVersion, "هذه أول مزامنة لهذا الجهاز، ووجدنا بيانات محفوظة في الحساب وعلى الجهاز.");
-      return;
+    version = remote.version; account.version = version; saveAccount();
+    if (sameData(local, cloud)) {
+      if (!baseline || !sameData(baseline, local)) await remember(local);
+      status("البيانات محدّثة", "ok"); return;
     }
-    const localChanged = !sameData(local, baseline), cloudChanged = !sameData(cloud, baseline);
-    if (!localChanged && !cloudChanged) { status("البيانات محدّثة", "ok"); return; }
-    if (!localChanged && cloudChanged) { await applyData(cloud); return; }
-    if (localChanged && !cloudChanged) { await upload(local, remoteVersion); return; }
-    const { merged, conflicts } = mergeThreeWay(baseline, local, cloud);
-    if (conflicts.length) { showConflict(local, remote.snapshot, remoteVersion, "تغيّرت بعض البيانات نفسها على الجهازين. اختر أي نسخة تريد اعتمادها."); return; }
-    await upload(merged, remoteVersion);
+    if (baseline && sameData(cloud, baseline)) return await sendLocal();
+    const receive = async data => {
+      const latest = await api("/api/data");
+      if (latest.version !== remote.version) throw new Error("تغيّر الحساب. اضغط زامن الآن للمراجعة.");
+      await applyData(data, local);
+    };
+    const text = "الجهاز: " + summary(local) + " • الحساب: " + summary(cloud) + ". ";
+    if (baseline && sameData(local, baseline)) {
+      return review(text + "وصل تعديل من الجهاز الآخر. احفظ أي عمل مفتوح قبل إعادة التحميل.", [
+        ["تطبيق التحديث وإعادة التحميل", () => receive(cloud)],
+      ]);
+    }
+    if (baseline) {
+      const {merged, conflicts} = mergeThreeWay(baseline, local, cloud);
+      if (!conflicts.length) {
+        checkRecords(merged);
+        return review(text + "تعديلات مختلفة على الجهازين. احفظ عملك قبل دمج النسختين وإعادة التحميل.", [
+          ["دمج التعديلات وإعادة التحميل", async () => {
+            checkLocal(local);
+            await upload(merged, remote.version);
+            // Do not advance the baseline until this device also has the merge.
+            await applyData(merged, local);
+          }],
+        ]);
+      }
+    }
+    review(text + (baseline ? "يوجد تعارض." : "هذه أول مزامنة.") +
+      " لا يمكن الدمج تلقائياً. احتفظ بنسخة احتياطية من الجهازين أولاً. بعد الربط ستُرفع تعديلاتك تلقائياً.", [
+      ["استبدال بيانات الجهاز بنسخة الحساب", async () => {
+        if (!confirm("سيُستبدل محتوى الجهاز وتُعاد الصفحة. هل حفظت نسخة احتياطية؟")) return false;
+        await receive(cloud);
+      }],
+      ["استبدال بيانات الحساب بنسخة الجهاز", async () => {
+        if (!confirm("سيُستبدل محتوى الحساب على الأجهزة المرتبطة. هل حفظت نسخة احتياطية؟")) return false;
+        await localPut("pre-upload-cloud:" + account.email, cloud);
+        await sendLocal();
+      }],
+    ]);
   } catch (error) {
     if (error.code === "unauthorized") { logoutLocal(); status("انتهت الجلسة؛ سجّل الدخول من جديد", "error"); }
-    else if (error.code === "version_conflict") { scheduleSync(100); }
-    else status(error.message || "تعذرت المزامنة", "error");
+    else reportError(error);
   } finally { busy = false; }
 };
 const scheduleSync = (delay = 1400) => { clearTimeout(timer); if (account) timer = setTimeout(synchronize, delay); };
 const logoutLocal = () => {
+  paused = pending = false; lastMessage = lastKind = ""; clearTimeout(timer);
   if (account?.email) { localDelete("key:" + account.email); localDelete("baseline:" + account.email); }
   localStorage.removeItem(ACCOUNT_KEY); account = null; cryptoKey = null; baseline = null; version = 0; render();
 };
-const closeDialog = () => { dialog?.remove(); dialog = null; };
+const closeDialog = () => { dialog?.remove(); dialog = statusText = null; };
 const openDialog = (message, actions) => {
   closeDialog();
   dialog = document.createElement("div"); dialog.className = "moallem-sync-shade";
   const card = document.createElement("section"); card.className = "moallem-sync-dialog"; card.dir = "rtl";
   const p = document.createElement("p"); p.textContent = message; card.append(p);
   for (const [label, action] of actions) {
-    const b = document.createElement("button"); b.textContent = label; b.onclick = async () => { b.disabled = true; try { await action(); } catch (e) { status(e.message, "error"); closeDialog(); } };
+    const b = document.createElement("button"); b.textContent = label; b.onclick = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        if (await action() === false) return;
+        pending = false;
+        closeDialog();
+      } catch (e) { paused = true; pending = false; reportError(e); closeDialog(); }
+      finally { busy = false; }
+    };
     card.append(b);
   }
-  const cancel = document.createElement("button"); cancel.className = "secondary"; cancel.textContent = "لاحقًا"; cancel.onclick = closeDialog; card.append(cancel);
+  const cancel = document.createElement("button"); cancel.className = "secondary"; cancel.textContent = "لاحقًا"; cancel.onclick = () => {
+    if (busy) return;
+    paused = true; pending = false; closeDialog(); status("المزامنة معلّقة. اضغط زامن الآن للمراجعة.", "review");
+  }; card.append(cancel);
   dialog.append(card); document.body.append(dialog);
 };
+const mountBanner = () => {
+  const host = document.getElementById?.("moallem-sync-slot");
+  if (banner && host) host.replaceChildren(banner);
+  else if (banner && !document.getElementById) document.body.append(banner);
+};
+window.addEventListener("moallem:sync-ready", mountBanner);
 const render = () => {
   if (!banner) {
     const style = document.createElement("style");
-    style.textContent = `.moallem-sync-pill{position:fixed;z-index:9998;left:14px;top:14px;border:1px solid #ccd8e5;border-radius:999px;padding:8px 13px;background:#fff;color:#173b5b;font:600 13px Arial;box-shadow:0 3px 14px #18355022;cursor:pointer}.moallem-sync-shade{position:fixed;inset:0;z-index:10000;background:#07162588;display:grid;place-items:center;padding:18px}.moallem-sync-dialog{width:min(460px,100%);box-sizing:border-box;padding:22px;border-radius:18px;background:#fff;box-shadow:0 20px 80px #0004;color:#17324b;font:15px/1.7 Arial}.moallem-sync-dialog h2{margin:0 0 10px;font-size:21px}.moallem-sync-dialog label{display:block;margin:10px 0 4px}.moallem-sync-dialog input{box-sizing:border-box;width:100%;padding:11px;border:1px solid #cbd7e2;border-radius:9px;font:inherit}.moallem-sync-dialog button{display:block;width:100%;margin-top:9px;padding:11px;border:0;border-radius:9px;background:#1c5d82;color:#fff;font:inherit;font-weight:700;cursor:pointer}.moallem-sync-dialog button.secondary{background:#edf2f6;color:#24445e}.moallem-sync-dialog button:disabled{opacity:.6}.moallem-sync-dialog .hint{font-size:12px;color:#5b6c7b}.moallem-sync-dialog [data-kind=error]{color:#a32121}.moallem-sync-pill[data-kind=error]{color:#a32121;border-color:#efb8b8}.moallem-sync-pill[data-kind=offline]{color:#795c19}.moallem-sync-pill[data-kind=ok]{color:#246640}`;
+    style.textContent = `.moallem-sync-pill{white-space:nowrap;border:1px solid #ccd8e5;border-radius:999px;padding:8px 13px;background:#fff;color:#173b5b;font:600 13px Arial;box-shadow:0 3px 14px #18355022;cursor:pointer}.moallem-sync-shade{position:fixed;inset:0;z-index:10000;background:#07162588;display:grid;place-items:center;padding:18px}.moallem-sync-dialog{width:min(460px,100%);max-height:88dvh;overflow:auto;box-sizing:border-box;padding:22px;border-radius:18px;background:#fff;box-shadow:0 20px 80px #0004;color:#17324b;font:15px/1.7 Arial}.moallem-sync-dialog h2{margin:0 0 10px;font-size:21px}.moallem-sync-dialog label{display:block;margin:10px 0 4px}.moallem-sync-dialog input{box-sizing:border-box;width:100%;padding:11px;border:1px solid #cbd7e2;border-radius:9px;font:inherit}.moallem-sync-dialog button{display:block;width:100%;margin-top:9px;padding:11px;border:0;border-radius:9px;background:#1c5d82;color:#fff;font:inherit;font-weight:700;cursor:pointer}.moallem-sync-dialog button.secondary{background:#edf2f6;color:#24445e}.moallem-sync-dialog button:disabled{opacity:.6}.moallem-sync-dialog .hint{font-size:12px;color:#5b6c7b}.moallem-sync-dialog [data-kind=error]{color:#a32121}.moallem-sync-pill[data-kind=error]{color:#a32121;border-color:#efb8b8}.moallem-sync-pill[data-kind=offline]{color:#795c19}.moallem-sync-pill[data-kind=ok]{color:#246640}`;
+    style.textContent += ".moallem-link{display:flex;align-items:center;gap:8px}.moallem-sync-pill[data-kind=review]{background:#fff5da;color:#875c0c}@media(max-width:520px){.moallem-link .net.on{display:none}.moallem-link{flex-direction:column;gap:2px}.moallem-link .net.off{padding:0 4px}}";
     document.head.append(style);
-    banner = document.createElement("button"); banner.className = "moallem-sync-pill"; banner.onclick = openPanel; document.body.append(banner);
+    banner = document.createElement("button"); banner.className = "moallem-sync-pill"; banner.onclick = openPanel; mountBanner();
   }
+  if (account && navigator.onLine && lastMessage) return status(lastMessage, lastKind);
   banner.dataset.kind = account ? (navigator.onLine ? "ok" : "offline") : "";
   banner.textContent = account ? (navigator.onLine ? "معلّم • مزامنة" : "معلّم • دون إنترنت") : "مزامنة معلّم";
 };
 const openPanel = () => {
+  if (pending || applying) return;
   closeDialog(); dialog = document.createElement("div"); dialog.className = "moallem-sync-shade";
   const card = document.createElement("section"); card.className = "moallem-sync-dialog"; card.dir = "rtl";
   const title = document.createElement("h2"); title.textContent = "مزامنة بيانات معلّم"; card.append(title);
-  statusText = document.createElement("p"); statusText.textContent = account ? "الحساب: " + account.email : "سجّل الدخول أو أنشئ حسابًا لربط الجوال باللابتوب."; card.append(statusText);
+  const intro = document.createElement("p");
+  intro.textContent = account ? "الحساب: " + account.email :
+    "أنشئ حساباً تجريبياً على جهاز واحد فقط، ثم سجّل الدخول بالحساب نفسه على الجهاز الآخر. لا تستخدم بيانات طلاب حقيقية.";
+  card.append(intro);
+  statusText = document.createElement("p"); statusText.setAttribute("role","status");
+  statusText.textContent = lastMessage; statusText.dataset.kind = lastKind; card.append(statusText);
   if (!account) {
     const emailLabel = document.createElement("label"); emailLabel.textContent = "البريد الإلكتروني"; card.append(emailLabel);
     const email = document.createElement("input"); email.type = "email"; email.autocomplete = "username"; email.placeholder = "name@example.com"; card.append(email);
@@ -207,24 +266,29 @@ const openPanel = () => {
           if (path !== "/api/register" || e.code !== "account_exists") throw e;
           result = await api("/api/login", "POST", { email: cleanEmail, password: pass }, false);
         }
-        account = { email: cleanEmail, token: result.token, version: 0 };
-        cryptoKey = await deriveKey(pass, result.encryptionSalt);
-        await localPut("key:" + account.email, cryptoKey); saveAccount(); baseline = null;
+        if (!result.token || !result.encryptionSalt) throw new Error("تعذر التحقق من الحساب.");
+        const key = await deriveKey(pass, result.encryptionSalt);
+        if (dialog !== card.parentElement || !card.isConnected) return;
+        await localPut("key:" + cleanEmail, key);
+        version = 0; baseline = null; cryptoKey = key;
+        account = { email: cleanEmail, token: result.token, version };
+        await localDelete("baseline:" + cleanEmail);
+        saveAccount();
         closeDialog(); render(); await synchronize();
       } catch (e) {
         const message = e.code === "account_exists" ? "هذا البريد مسجل سابقًا. سجّل الدخول بكلمة المرور نفسها." :
           e.code === "invalid_credentials" ? (path === "/api/register" ? "تعذر إنشاء الحساب. تحقق من البريد وكلمة المرور (12 حرفًا على الأقل)." : "تعذر تسجيل الدخول؛ تحقق من البريد وكلمة المرور.") :
           e.code === "snapshot_too_large" ? "حجم البيانات كبير للمزامنة. أنشئ نسخة احتياطية للصور واحذف الصور الكبيرة ثم أعد المحاولة." : e.message;
-        statusText.textContent = message;
+        status(message, "error");
       }
       finally { submitLogin.disabled = submitRegister.disabled = false; }
     };
     const submitLogin = document.createElement("button"); submitLogin.textContent = "تسجيل الدخول"; submitLogin.onclick = () => submit("/api/login"); card.append(submitLogin);
     const submitRegister = document.createElement("button"); submitRegister.className = "secondary"; submitRegister.textContent = "إنشاء حساب جديد"; submitRegister.onclick = () => submit("/api/register"); card.append(submitRegister);
   } else {
-    const syncButton = document.createElement("button"); syncButton.textContent = "زامن الآن"; syncButton.onclick = () => { closeDialog(); synchronize(); }; card.append(syncButton);
-    const logoutButton = document.createElement("button"); logoutButton.className = "secondary"; logoutButton.textContent = "تسجيل الخروج من هذا الجهاز"; logoutButton.onclick = async () => { try { await api("/api/logout", "POST", {}); } catch {} logoutLocal(); closeDialog(); }; card.append(logoutButton);
-    const hint = document.createElement("p"); hint.className = "hint"; hint.textContent = "تتم مزامنة بيانات الطلاب والعلامات والحضور والتحضيرات تلقائيًا عند توفر الإنترنت. ملفات الكتب PDF تبقى على كل جهاز."; card.append(hint);
+    const syncButton = document.createElement("button"); syncButton.textContent = "زامن الآن"; syncButton.onclick = () => { if (busy) return; paused = false; closeDialog(); synchronize(); }; card.append(syncButton);
+    const logoutButton = document.createElement("button"); logoutButton.className = "secondary"; logoutButton.textContent = "تسجيل الخروج من هذا الجهاز"; logoutButton.onclick = async () => { if (busy) return; busy = true; try { await api("/api/logout", "POST", {}); } catch {} finally { logoutLocal(); closeDialog(); busy = false; } }; card.append(logoutButton);
+    const hint = document.createElement("p"); hint.className = "hint"; hint.textContent = "تُرفع تغييراتك تلقائياً بعد الربط. راجع التعديلات الواردة قبل تطبيقها. ملفات الكتب PDF تبقى على كل جهاز."; card.append(hint);
   }
   const close = document.createElement("button"); close.className = "secondary"; close.textContent = "إغلاق"; close.onclick = closeDialog; card.append(close);
   dialog.append(card); dialog.onclick = (e) => { if (e.target === dialog) closeDialog(); }; document.body.append(dialog);
