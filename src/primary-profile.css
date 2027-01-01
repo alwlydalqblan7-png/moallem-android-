@@ -1,0 +1,5 @@
+.primary-copy{border:1px solid #cde2df;border-radius:16px;background:#f6faf9;color:#123454;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:12px 0}
+.primary-copy p{margin:4px 0 0;font-size:13px;line-height:1.75;color:#365566}
+.primary-copy-action{display:inline-flex;gap:7px;align-items:center;font-size:14px;cursor:pointer;background:#13675f;color:#fff;border-radius:10px;padding:10px 14px;position:relative}
+.primary-copy-action input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.primary-copy-action:focus-within{outline:3px solid #bb8b2b;outline-offset:3px}

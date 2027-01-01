@@ -22,9 +22,9 @@ test("review build does not use either previous application identity or desktop 
     assert.equal(pkg.build.nsis.shortcutName,"معلّم - تجربة التدقيق");
     const desktop = readFileSync(new URL("../desktop/main.cjs",import.meta.url),"utf8");
     assert.match(desktop,/trial \? "MoallemReviewTrial2027" : "MoallemDesktop"/);
-    const ci = readFileSync(new URL("../.github/workflows/export-sync-trial.yml",import.meta.url),"utf8");
-    assert.ok(ci.includes('MOALLEM_DEBUG_APP_ID_SUFFIX: .reviewtrial27'));
-    assert.ok(ci.includes("package: name='com.taifdigital.moallem.safe202627.reviewtrial27'"));
+    // The historic trial packager remains independent even after the
+    // branch build switches to the owner's selected primary profile.
+    assert.equal(pkg.build.productName, "Moallem Review Trial 2027");
   } finally {
     rmSync(dir,{force:true,recursive:true});
   }

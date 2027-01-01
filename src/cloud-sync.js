@@ -1,6 +1,7 @@
 import { checkRecords, sameData, mergeThreeWay, replaceRecords } from "./sync-reconcile.js";
 const API = (import.meta.env.VITE_SYNC_API_URL || "https://moallem-sync.liondangerous65.workers.dev").trim().replace(/\/+$/, "").replace(/\/api$/i, "");
 const PREFIX = "m2_";
+const RESUMED = "moallem.primary.sync.confirmed";
 const ACCOUNT_KEY = "moallem.sync.account";
 const DB_NAME = "moallem_cloud_sync";
 const STORE = "state";
@@ -135,7 +136,7 @@ const synchronize = async () => {
     };
     if (!cloud) {
       if (baseline) throw new Error("تعذر العثور على نسخة الحساب. لم تُرفع بيانات جديدة.");
-      return review("هذا الحساب فارغ. سيُرفع محتوى هذا الجهاز (" + summary(local) + ") مشفّراً، ثم تُرفع تعديلاته تلقائياً. استخدم بيانات تجريبية فقط.", [
+      return review("هذا الحساب فارغ. سيُرفع محتوى هذا الجهاز (" + summary(local) + ") مشفّراً، ثم تُرفع تعديلاته تلقائياً. تأكد من اختيار النسخة الصحيحة قبل الربط.", [
         ["ربط الجهاز ورفع النسخة", sendLocal],
       ]);
     }
@@ -243,7 +244,7 @@ const openPanel = () => {
   const title = document.createElement("h2"); title.textContent = "مزامنة بيانات معلّم"; card.append(title);
   const intro = document.createElement("p");
   intro.textContent = account ? "الحساب: " + account.email :
-    "أنشئ حساباً تجريبياً على جهاز واحد فقط، ثم سجّل الدخول بالحساب نفسه على الجهاز الآخر. لا تستخدم بيانات طلاب حقيقية.";
+    "سجّل الدخول بحسابك السابق. إن لم يكن لديك حساب، أنشئه على جهاز واحد فقط. المزامنة اختيارية؛ لا ترفع بيانات الطلاب دون إذن.";
   card.append(intro);
   statusText = document.createElement("p"); statusText.setAttribute("role","status");
   statusText.textContent = lastMessage; statusText.dataset.kind = lastKind; card.append(statusText);
@@ -271,6 +272,7 @@ const openPanel = () => {
         if (dialog !== card.parentElement || !card.isConnected) return;
         await localPut("key:" + cleanEmail, key);
         version = 0; baseline = null; cryptoKey = key;
+        localStorage.setItem(RESUMED, "yes");
         account = { email: cleanEmail, token: result.token, version };
         await localDelete("baseline:" + cleanEmail);
         saveAccount();
@@ -286,7 +288,7 @@ const openPanel = () => {
     const submitLogin = document.createElement("button"); submitLogin.textContent = "تسجيل الدخول"; submitLogin.onclick = () => submit("/api/login"); card.append(submitLogin);
     const submitRegister = document.createElement("button"); submitRegister.className = "secondary"; submitRegister.textContent = "إنشاء حساب جديد"; submitRegister.onclick = () => submit("/api/register"); card.append(submitRegister);
   } else {
-    const syncButton = document.createElement("button"); syncButton.textContent = "زامن الآن"; syncButton.onclick = () => { if (busy) return; paused = false; closeDialog(); synchronize(); }; card.append(syncButton);
+    const syncButton = document.createElement("button"); syncButton.textContent = "زامن الآن"; syncButton.onclick = () => { if (busy) return; localStorage.setItem(RESUMED,"yes"); paused = false; closeDialog(); synchronize(); }; card.append(syncButton);
     const logoutButton = document.createElement("button"); logoutButton.className = "secondary"; logoutButton.textContent = "تسجيل الخروج من هذا الجهاز"; logoutButton.onclick = async () => { if (busy) return; busy = true; try { await api("/api/logout", "POST", {}); } catch {} finally { logoutLocal(); closeDialog(); busy = false; } }; card.append(logoutButton);
     const hint = document.createElement("p"); hint.className = "hint"; hint.textContent = "تُرفع تغييراتك تلقائياً بعد الربط. راجع التعديلات الواردة قبل تطبيقها. ملفات الكتب PDF تبقى على كل جهاز."; card.append(hint);
   }
@@ -311,5 +313,12 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) sche
 setInterval(() => { if (account && !document.hidden) synchronize(); }, 5000);
 window.addEventListener("DOMContentLoaded", async () => {
   render();
-  if (await restoreAccount()) { render(); if (navigator.onLine) synchronize(); }
+  if (await restoreAccount()) {
+    // An upgraded profile can already be signed in to a test account.
+    // Wait for the teacher to verify the local records before sending anything.
+    if (localStorage.getItem(RESUMED) !== "yes") {
+      paused = true;
+      status("تم إيقاف المزامنة مؤقتاً بعد التحديث. تحقّق من البيانات والحساب ثم اضغط زامن الآن لاستئنافها.", "review");
+    } else { render(); if (navigator.onLine) synchronize(); }
+  }
 });

@@ -1,3 +1,5 @@
+import { previewTransfer } from "./primary-data.js";
+import "./primary-profile.css";
 import { isTeacherSpecified200Subject, officialGradeColumns, officialGradeMaximum } from "./official-grade-distribution.js";
 import { calculateEleventhStatisticsResult, calculateFirstTermResult, createFirstTermColumns, FIRST_TERM_SCHEME_ID, isEleventhStatisticsGrade, migrateStatisticsGradebooks } from "./semester-grade-scheme.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -108,14 +110,7 @@ const firstTermColumnsForSubject = (maximum, subjectName) => createFirstTermColu
   ...(subjectName === "الإحصاء" && column.id === "term1_exam" ? { name: "الامتحان الأخير" } : {}),
 }));
 const mountSyncPanel = node => { if (node) window.dispatchEvent(new Event("moallem:sync-ready")); };
-const seedStudents = [
-  { id: 1, name: "أحمد محمد", grade: "السابع", section: "أ" },
-  { id: 2, name: "سارة خالد", grade: "السابع", section: "أ" },
-  { id: 3, name: "وليد محمود", grade: "السابع", section: "أ" },
-  { id: 4, name: "لانا علي", grade: "السابع", section: "ب" },
-  { id: 5, name: "عمر حسن", grade: "الثامن", section: "أ" },
-  { id: 6, name: "ريم يوسف", grade: "الثامن", section: "أ" },
-];
+const seedStudents = [];
 const seedColumns = [
   { id: "c1", name: "مذاكرة 1", max: 10, type: "مذاكرة" },
   { id: "c2", name: "واجب", max: 5, type: "واجب" },
@@ -405,9 +400,9 @@ function App() {
       const result = await HomeWidget.requestPin();
       setWidgetMessage(result?.supported
         ? "أرسلنا طلب إضافة دفتر المعلّم. وافق في نافذة الشاشة الرئيسية لإتمام الإضافة."
-        : "اضغط مطولاً على الشاشة الرئيسية، ثم اختر الأدوات > معلّم تجريبي > دفتر المعلّم.");
+        : "اضغط مطولاً على الشاشة الرئيسية، ثم اختر الأدوات > معلّم الأساسي > دفتر المعلّم.");
     } catch {
-      setWidgetMessage("اضغط مطولاً على الشاشة الرئيسية، ثم اختر الأدوات > معلّم تجريبي > دفتر المعلّم.");
+      setWidgetMessage("اضغط مطولاً على الشاشة الرئيسية، ثم اختر الأدوات > معلّم الأساسي > دفتر المعلّم.");
     }
   };
   const exportSettingsBackup = async () => {
@@ -433,7 +428,7 @@ function App() {
         format: "moallem-backup-v3", createdAt: new Date().toISOString(),
         data: photoBackup.data, photos: photoBackup.photos, pdfs,
       });
-      const filename = "moallem-backup-" + new Date().toISOString().slice(0, 10) + ".json";
+      const filename = "moallem-backup-" + new Date().toISOString().replace(/[:.]/g, "-") + ".json";
       if (Capacitor.isNativePlatform()) {
         try {
           await BackupFile.save({ filename, content: payload });
@@ -469,14 +464,12 @@ function App() {
       const validated = validateMoallemBackup(backup);
       const entries = Object.entries(validated.data);
       if (!entries.length) throw new Error("النسخة لا تحتوي بيانات معلّم");
-      const restoredStudents = (() => { try { return JSON.parse(validated.data.m2_students || "[]"); } catch { return []; } })();
-      const restoredGradebooks = (() => { try { return JSON.parse(validated.data.m2_gradebooks || "{}"); } catch { return {}; } })();
-      const restoredStudentCount = Array.isArray(restoredStudents) ? restoredStudents.length : 0;
-      const restoredMarkCount = Object.values(restoredGradebooks || {}).reduce((total, gradebook) =>
-        total + Object.values(gradebook?.marks || {}).reduce((rowTotal, row) =>
-          rowTotal + Object.values(row || {}).filter((value) => value !== "" && value != null).length, 0), 0);
-      if (!restoredMarkCount) window.alert("تنبيه: هذه النسخة الاحتياطية لا تحتوي علامات محفوظة.");
-      if (!window.confirm(`النسخة تحتوي ${restoredStudentCount} طالبًا و${restoredMarkCount} علامة${["moallem-backup-v2", "moallem-backup-v3"].includes(backup.format) ? `، وستستبدل مكتبة PDF بـ ${validated.pdfs.length} ملف` : ""}. ستستبدل البيانات التي تحمل المفاتيح نفسها. احفظ نسخة احتياطية مستقلة قبل المتابعة. هل تريد الاستعادة؟`)) return;
+      const totals = previewTransfer(validated, backup.format);
+      const replacesPdfs = ["moallem-backup-v2", "moallem-backup-v3"].includes(backup.format);
+      const warning = totals.missing ? `\nتنبيه: ${totals.missing} من الكتب مدرجة بلا ملف PDF. قد تكون محفوظة على جهاز آخر.` : "";
+      const summary = `الطلاب: ${totals.students} • العلامات: ${totals.marks}\nالتحاضير: ${totals.preparations} • عناصر البنك: ${totals.bank}`;
+      const library = replacesPdfs ? `\nستُستبدل ملفات المكتبة بـ ${totals.pdfs} ملف PDF.` : "";
+      if (!window.confirm(`مراجعة النسخة قبل النقل\n${summary}${library}${warning}\n\nسيُستبدل المحتوى المطابق على هذا الجهاز، ولن تُدمج النسخ. احتفظ بنسخة مستقلة قبل المتابعة. هل تريد الاستعادة؟`)) return;
       const previousValues = Object.fromEntries(entries.map(([key]) => [key, localStorage.getItem(key)]));
       const previousPdfs = ["moallem-backup-v2", "moallem-backup-v3"].includes(backup.format) ? await listPdfBlobs() : null;
       try {
@@ -497,7 +490,7 @@ function App() {
         if (rollbackError) console.error("Backup restore rollback was incomplete", rollbackError);
         throw writeError;
       }
-      window.alert("اكتملت استعادة البيانات. سيعاد تحميل التطبيق الآن.");
+      window.alert("اكتملت الاستعادة. تحقّق من الأعداد بعد إعادة التحميل.\n" + summary);
       window.location.reload();
     } catch (err) {
       window.alert("فشلت الاستعادة دون إكمال العملية: " + (err?.message || "خطأ غير معروف"));
@@ -1833,7 +1826,7 @@ ${sourceExcerpt}
           <img src={moallemIcon} />
           <div>
             <h1>معلّم</h1>
-            <p>{import.meta.env.VITE_MOALLEM_TRIAL === "true" ? "تجربة • بيانات وهمية فقط" : "دفترك الرقمي اليومي"}</p>
+            <p>النسخة الأساسية • 2.8.0</p>
           </div>
         </div>
         <div className="moallem-link">
@@ -1935,6 +1928,16 @@ ${sourceExcerpt}
                   </div>
                   <img src={moallemIcon} alt="شعار معلّم" />
                 </section>
+                {!students.length && !Object.keys(gradebooks).length && !libraryBooks.length && !savedPreparations.length && !knowledgeBank.length && (
+                  <section className="primary-copy">
+                    <div><strong>لديك بيانات سابقة؟</strong>
+                      <p>اختر نسخة JSON الكاملة من «تجربة التصدير». ستراجع الأعداد قبل الاستعادة.</p>
+                    </div>
+                    <label className="primary-copy-action"><Upload size={17}/>استعادة من تجربة التصدير
+                      <input type="file" accept=".json,application/json" onChange={e=>{const file=e.target.files?.[0];e.target.value="";importSettingsBackup(file);}}/>
+                    </label>
+                  </section>
+                )}
                 <section className="summary-grid">
                   <div className="summary-card">
                     <span className="summary-icon blue">

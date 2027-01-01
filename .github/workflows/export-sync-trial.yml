@@ -1,12 +1,10 @@
-name: Moallem trial • grade export and sync
+name: Moallem • unified desktop and unsigned Android build
 on:
   push:
     branches: [trial/export-sync-2027-01]
   workflow_dispatch:
 permissions:
   contents: read
-env:
-  VITE_MOALLEM_TRIAL: 'true'
 jobs:
   android:
     runs-on: ubuntu-latest
@@ -27,6 +25,7 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - run: npm test
+      - run: node scripts/prepare-primary.mjs
       - run: npm run build
       - run: npx cap add android
       - run: >-
@@ -34,31 +33,31 @@ jobs:
       - run: npx cap sync android
       - run: node scripts/prepare-android.mjs
         env:
-          MOALLEM_DEBUG_APP_ID_SUFFIX: .reviewtrial27
-          MOALLEM_DEBUG_APP_LABEL: معلّم - تجربة التدقيق
           MOALLEM_VERSION_CODE: ${{ github.run_number }}
-          MOALLEM_VERSION_NAME: 2.7.1-review.${{ github.run_number }}
-      - name: Give the test app its own label and local storage
+          MOALLEM_VERSION_NAME: 2.8.0
+      - name: Exclude local student data from system backup
         run: |
           sed -i 's/android:allowBackup="true"/android:allowBackup="false"/' android/app/src/main/AndroidManifest.xml
-          sed -i -E 's/(name="(app_name|title_activity_main)">)[^<]+/\1معلّم - تجربة التدقيق/' android/app/src/main/res/values/strings.xml
-      - name: Assemble a separate debug APK and verify package identity
+          grep -F 'android:allowBackup="false"' android/app/src/main/AndroidManifest.xml
+      - name: Build unsigned release for offline signing
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk ../Moallem-Android-Review.apk
+          ./gradlew assembleRelease
+          cp app/build/outputs/apk/release/app-release-unsigned.apk ../Moallem-2.8.0-unsigned.apk
           tools="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
-          "$tools" dump badging ../Moallem-Android-Review.apk > ../badging.txt
-          grep -F "package: name='com.taifdigital.moallem.safe202627.reviewtrial27'" ../badging.txt
-          "$(dirname "$tools")/apksigner" verify ../Moallem-Android-Review.apk
-          sha256sum ../Moallem-Android-Review.apk
+          "$tools" dump badging ../Moallem-2.8.0-unsigned.apk > ../badging.txt
+          grep -F "package: name='com.taifdigital.moallem.safe202627.primary'" ../badging.txt
+          grep -F "versionName='2.8.0'" ../badging.txt
+          if grep -F 'application-debuggable' ../badging.txt; then exit 1; fi
+          "$(dirname "$tools")/zipalign" -c 4 ../Moallem-2.8.0-unsigned.apk
+          sha256sum ../Moallem-2.8.0-unsigned.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: Moallem-Android-Review
-          path: Moallem-Android-Review.apk
+          name: Moallem-Android-Unsigned
+          path: Moallem-2.8.0-unsigned.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
   windows:
     runs-on: windows-latest
     timeout-minutes: 25
@@ -72,12 +71,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: node scripts/prepare-desktop-trial.mjs
+      - run: node scripts/prepare-primary.mjs
       - run: npm run desktop:win
-      - run: Get-FileHash release/Moallem-Windows-Review.exe -Algorithm SHA256 | Format-List
+      - run: Get-FileHash release/Moallem-2.8.0-Windows.exe -Algorithm SHA256 | Format-List
       - uses: actions/upload-artifact@v4
         with:
-          name: Moallem-Windows-Review
-          path: release/Moallem-Windows-Review.exe
+          name: Moallem-Windows-Primary
+          path: release/Moallem-2.8.0-Windows.exe
           if-no-files-found: error
           retention-days: 14
